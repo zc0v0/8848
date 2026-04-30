@@ -101,7 +101,6 @@ class Account:
     position: Position = field(default_factory=Position)
     history: List[Trade] = field(default_factory=list)
 
-    @property
     def equity(self, current_price: float) -> float:
         if self.position.quantity == 0:
             return self.cash
@@ -112,7 +111,6 @@ class Account:
         else:
             return self.cash + self.position.quantity * current_price
 
-    @property
     def floating_profit(self, current_price: float) -> float:
         if self.position.quantity == 0:
             return 0.0
@@ -121,7 +119,6 @@ class Account:
         else:
             return self.position.quantity * (current_price - self.position.avg_cost_price)
 
-    @property
     def floating_profit_rate(self, current_price: float) -> float:
         if self.position.quantity == 0:
             return 0.0
