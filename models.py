@@ -1,7 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import List, Optional
+from typing import List, Optional, Dict
 
 
 class OrderType(Enum):
@@ -80,6 +80,7 @@ class Position:
 
 @dataclass
 class Trade:
+    stock_code: str
     order_type: OrderType
     quantity: int
     price: float
@@ -92,41 +93,72 @@ class News:
     news_type: NewsType
     title: str
     content: str
+    related_stock: Optional[str] = None
     timestamp: datetime = field(default_factory=datetime.now)
 
 
 @dataclass
 class Account:
     cash: float
-    position: Position = field(default_factory=Position)
+    positions: Dict[str, Position] = field(default_factory=dict)
     history: List[Trade] = field(default_factory=list)
 
-    def equity(self, current_price: float) -> float:
-        if self.position.quantity == 0:
-            return self.cash
-        if self.position.is_short:
-            position_value = abs(self.position.quantity) * self.position.avg_cost_price
-            position_value += abs(self.position.quantity) * (self.position.avg_cost_price - current_price)
-            return self.cash + position_value
-        else:
-            return self.cash + self.position.quantity * current_price
+    def get_position(self, stock_code: str) -> Position:
+        if stock_code not in self.positions:
+            self.positions[stock_code] = Position()
+        return self.positions[stock_code]
 
-    def floating_profit(self, current_price: float) -> float:
-        if self.position.quantity == 0:
-            return 0.0
-        if self.position.is_short:
-            return abs(self.position.quantity) * (self.position.avg_cost_price - current_price)
-        else:
-            return self.position.quantity * (current_price - self.position.avg_cost_price)
+    def total_equity(self, current_prices: Dict[str, float]) -> float:
+        equity = self.cash
+        for stock_code, position in self.positions.items():
+            if position.quantity == 0:
+                continue
+            current_price = current_prices.get(stock_code, 0)
+            if position.is_short:
+                position_value = abs(position.quantity) * position.avg_cost_price
+                position_value += abs(position.quantity) * (position.avg_cost_price - current_price)
+                equity += position_value
+            else:
+                equity += position.quantity * current_price
+        return equity
 
-    def floating_profit_rate(self, current_price: float) -> float:
-        if self.position.quantity == 0:
+    def stock_equity(self, stock_code: str, current_price: float) -> float:
+        position = self.get_position(stock_code)
+        if position.quantity == 0:
             return 0.0
-        if self.position.is_short:
-            if self.position.avg_cost_price == 0:
-                return 0.0
-            return (self.position.avg_cost_price - current_price) / self.position.avg_cost_price
+        if position.is_short:
+            position_value = abs(position.quantity) * position.avg_cost_price
+            position_value += abs(position.quantity) * (position.avg_cost_price - current_price)
+            return position_value
         else:
-            if self.position.avg_cost_price == 0:
+            return position.quantity * current_price
+
+    def floating_profit(self, stock_code: str, current_price: float) -> float:
+        position = self.get_position(stock_code)
+        if position.quantity == 0:
+            return 0.0
+        if position.is_short:
+            return abs(position.quantity) * (position.avg_cost_price - current_price)
+        else:
+            return position.quantity * (current_price - position.avg_cost_price)
+
+    def floating_profit_rate(self, stock_code: str, current_price: float) -> float:
+        position = self.get_position(stock_code)
+        if position.quantity == 0:
+            return 0.0
+        if position.is_short:
+            if position.avg_cost_price == 0:
                 return 0.0
-            return (current_price - self.position.avg_cost_price) / self.position.avg_cost_price
+            return (position.avg_cost_price - current_price) / position.avg_cost_price
+        else:
+            if position.avg_cost_price == 0:
+                return 0.0
+            return (current_price - position.avg_cost_price) / position.avg_cost_price
+
+    def total_floating_profit(self, current_prices: Dict[str, float]) -> float:
+        total = 0.0
+        for stock_code, position in self.positions.items():
+            if position.quantity != 0:
+                current_price = current_prices.get(stock_code, 0)
+                total += self.floating_profit(stock_code, current_price)
+        return total

@@ -2,34 +2,39 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from datetime import datetime, timedelta
 
-from config import GameConfig
+from config import GameConfig, STOCKS
 from models import Account, NewsType
-from price_engine import PriceEngine
+from price_engine import PriceEngineManager, SingleStockEngine
 from trading_system import TradingSystem
 from news_system import NewsSystem
-from ui_components import KlineChart, AccountPanel, TradingPanel, NewsPanel
+from ui_components import StockListPanel, LineChart, AccountPanel, PositionListPanel, TradingPanel, NewsPanel
 
 
 class StockTradingGame:
     def __init__(self, root):
         self.root = root
-        self.root.title("模拟股票交易游戏")
-        self.root.geometry("1400x900")
+        self.root.title("模拟股票交易游戏 - 多股票版")
+        self.root.geometry("1400x950")
         self.root.resizable(True, True)
         
         self.is_running = True
         self.is_game_over = False
         self.price_update_count = 0
         self.last_news_time = datetime.now()
+        self.selected_stock_code = None
         
         self.account = Account(cash=GameConfig.INITIAL_CAPITAL)
-        self.price_engine = PriceEngine()
+        self.price_engine = PriceEngineManager()
         self.trading_system = TradingSystem(self.account)
         self.news_system = NewsSystem()
         
         self._create_menu()
         self._create_ui()
         self._bind_events()
+        
+        all_codes = self.price_engine.get_all_codes()
+        if all_codes:
+            self.selected_stock_code = all_codes[0]
         
         self._update_display()
         self._game_loop()
@@ -56,15 +61,19 @@ class StockTradingGame:
         top_frame.pack(fill=tk.X, pady=(0, 10))
         
         self.current_price_label = tk.Label(top_frame, text="当前价格: --", 
-                                             font=("Arial", 16, "bold"), fg="#ff6600")
-        self.current_price_label.pack(side=tk.LEFT, padx=20)
+                                             font=("Arial", 14, "bold"), fg="#ff6600")
+        self.current_price_label.pack(side=tk.LEFT, padx=10)
         
         self.price_change_label = tk.Label(top_frame, text="涨跌: --", 
-                                            font=("Arial", 14))
-        self.price_change_label.pack(side=tk.LEFT, padx=20)
+                                            font=("Arial", 12))
+        self.price_change_label.pack(side=tk.LEFT, padx=10)
         
-        self.time_label = tk.Label(top_frame, text="", font=("Arial", 12))
-        self.time_label.pack(side=tk.RIGHT, padx=20)
+        self.total_profit_label = tk.Label(top_frame, text="总盈亏: --", 
+                                             font=("Arial", 12, "bold"))
+        self.total_profit_label.pack(side=tk.LEFT, padx=10)
+        
+        self.time_label = tk.Label(top_frame, text="", font=("Arial", 11))
+        self.time_label.pack(side=tk.RIGHT, padx=10)
         
         content_frame = tk.Frame(main_frame)
         content_frame.pack(fill=tk.BOTH, expand=True)
@@ -72,8 +81,11 @@ class StockTradingGame:
         left_frame = tk.Frame(content_frame)
         left_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 10))
         
-        self.kline_chart = KlineChart(left_frame, bg="white", relief=tk.GROOVE, bd=2)
-        self.kline_chart.pack(fill=tk.BOTH, expand=True)
+        self.stock_list_panel = StockListPanel(left_frame, on_select=self._on_stock_select)
+        self.stock_list_panel.pack(fill=tk.X, pady=(0, 10))
+        
+        self.line_chart = LineChart(left_frame, bg="white", relief=tk.GROOVE, bd=2)
+        self.line_chart.pack(fill=tk.BOTH, expand=True)
         
         self.news_panel = NewsPanel(left_frame)
         self.news_panel.pack(fill=tk.X, pady=(10, 0))
@@ -84,16 +96,19 @@ class StockTradingGame:
         self.account_panel = AccountPanel(right_frame)
         self.account_panel.pack(fill=tk.X, pady=(0, 10))
         
+        self.position_panel = PositionListPanel(right_frame)
+        self.position_panel.pack(fill=tk.X, pady=(0, 10))
+        
         self.trading_panel = TradingPanel(right_frame)
         self.trading_panel.pack(fill=tk.X)
         
         log_frame = tk.LabelFrame(right_frame, text="交易日志", font=("Arial", 10, "bold"))
         log_frame.pack(fill=tk.BOTH, expand=True, pady=(10, 0))
         
-        self.log_text = tk.Text(log_frame, font=("Arial", 9), width=40, height=15, state=tk.DISABLED)
+        self.log_text = tk.Text(log_frame, font=("Arial", 9), width=45, height=12, state=tk.DISABLED)
         self.log_text.pack(fill=tk.BOTH, expand=True, padx=5, pady=5)
         
-        self.status_label = tk.Label(self.root, text="游戏进行中...", 
+        self.status_label = tk.Label(self.root, text="游戏进行中... 价格每2秒更新一次", 
                                       font=("Arial", 10), bd=1, relief=tk.SUNKEN, anchor=tk.W)
         self.status_label.pack(side=tk.BOTTOM, fill=tk.X)
     
@@ -105,8 +120,42 @@ class StockTradingGame:
         
         self.root.protocol("WM_DELETE_WINDOW", self._on_closing)
     
+    def _on_stock_select(self, stock_code: str):
+        self.selected_stock_code = stock_code
+        self._update_trading_panel()
+        self._update_chart()
+    
+    def _update_trading_panel(self):
+        if not self.selected_stock_code:
+            return
+        
+        stock_info = STOCKS.get(self.selected_stock_code, {})
+        stock_name = stock_info.get("name", self.selected_stock_code)
+        current_price = self.price_engine.get_current_price(self.selected_stock_code)
+        
+        self.trading_panel.update_stock(self.selected_stock_code, stock_name, current_price)
+    
+    def _update_chart(self):
+        if not self.selected_stock_code:
+            return
+        
+        engine = self.price_engine.get_engine(self.selected_stock_code)
+        stock_info = STOCKS.get(self.selected_stock_code, {})
+        stock_name = stock_info.get("name", self.selected_stock_code)
+        
+        if engine:
+            self.line_chart.update_chart(
+                engine.price_history,
+                stock_code=self.selected_stock_code,
+                stock_name=stock_name
+            )
+    
     def _on_buy(self):
         if self.is_game_over:
+            return
+        
+        if not self.selected_stock_code:
+            messagebox.showwarning("提示", "请先选择一只股票")
             return
         
         quantity = self.trading_panel.get_quantity()
@@ -114,11 +163,15 @@ class StockTradingGame:
             messagebox.showerror("错误", "请输入有效的交易数量")
             return
         
-        trade = self.trading_system.buy(self.price_engine.current_price, quantity)
+        price = self.price_engine.get_current_price(self.selected_stock_code)
+        trade = self.trading_system.buy(self.selected_stock_code, price, quantity)
+        
         if trade:
-            self._add_log(f"【买入】价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
+            stock_info = STOCKS.get(self.selected_stock_code, {})
+            stock_name = stock_info.get("name", self.selected_stock_code)
+            self._add_log(f"【买入】{stock_name}({self.selected_stock_code}) 价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
         else:
-            can, msg = self.trading_system.can_buy(self.price_engine.current_price, quantity)
+            can, msg = self.trading_system.can_buy(self.selected_stock_code, price, quantity)
             messagebox.showerror("买入失败", msg)
         
         self._update_display()
@@ -127,16 +180,24 @@ class StockTradingGame:
         if self.is_game_over:
             return
         
+        if not self.selected_stock_code:
+            messagebox.showwarning("提示", "请先选择一只股票")
+            return
+        
         quantity = self.trading_panel.get_quantity()
         if quantity <= 0:
             messagebox.showerror("错误", "请输入有效的交易数量")
             return
         
-        trade = self.trading_system.sell(self.price_engine.current_price, quantity)
+        price = self.price_engine.get_current_price(self.selected_stock_code)
+        trade = self.trading_system.sell(self.selected_stock_code, price, quantity)
+        
         if trade:
-            self._add_log(f"【卖出】价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
+            stock_info = STOCKS.get(self.selected_stock_code, {})
+            stock_name = stock_info.get("name", self.selected_stock_code)
+            self._add_log(f"【卖出】{stock_name}({self.selected_stock_code}) 价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
         else:
-            can, msg = self.trading_system.can_sell(quantity)
+            can, msg = self.trading_system.can_sell(self.selected_stock_code, quantity)
             messagebox.showerror("卖出失败", msg)
         
         self._update_display()
@@ -145,16 +206,24 @@ class StockTradingGame:
         if self.is_game_over:
             return
         
+        if not self.selected_stock_code:
+            messagebox.showwarning("提示", "请先选择一只股票")
+            return
+        
         quantity = self.trading_panel.get_quantity()
         if quantity <= 0:
             messagebox.showerror("错误", "请输入有效的交易数量")
             return
         
-        trade = self.trading_system.short(self.price_engine.current_price, quantity)
+        price = self.price_engine.get_current_price(self.selected_stock_code)
+        trade = self.trading_system.short(self.selected_stock_code, price, quantity)
+        
         if trade:
-            self._add_log(f"【做空】价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
+            stock_info = STOCKS.get(self.selected_stock_code, {})
+            stock_name = stock_info.get("name", self.selected_stock_code)
+            self._add_log(f"【做空】{stock_name}({self.selected_stock_code}) 价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
         else:
-            can, msg = self.trading_system.can_short(self.price_engine.current_price, quantity)
+            can, msg = self.trading_system.can_short(self.selected_stock_code, price, quantity)
             messagebox.showerror("做空失败", msg)
         
         self._update_display()
@@ -163,16 +232,24 @@ class StockTradingGame:
         if self.is_game_over:
             return
         
+        if not self.selected_stock_code:
+            messagebox.showwarning("提示", "请先选择一只股票")
+            return
+        
         quantity = self.trading_panel.get_quantity()
         if quantity <= 0:
             messagebox.showerror("错误", "请输入有效的交易数量")
             return
         
-        trade = self.trading_system.cover(self.price_engine.current_price, quantity)
+        price = self.price_engine.get_current_price(self.selected_stock_code)
+        trade = self.trading_system.cover(self.selected_stock_code, price, quantity)
+        
         if trade:
-            self._add_log(f"【平仓】价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
+            stock_info = STOCKS.get(self.selected_stock_code, {})
+            stock_name = stock_info.get("name", self.selected_stock_code)
+            self._add_log(f"【平仓】{stock_name}({self.selected_stock_code}) 价格: {trade.price:.2f} 数量: {trade.quantity} 费用: {trade.fee:.2f}")
         else:
-            can, msg = self.trading_system.can_cover(quantity)
+            can, msg = self.trading_system.can_cover(self.selected_stock_code, quantity)
             messagebox.showerror("平仓失败", msg)
         
         self._update_display()
@@ -189,11 +266,11 @@ class StockTradingGame:
             return
         
         try:
-            self.price_engine.generate_price()
+            self.price_engine.generate_all_prices()
             self.price_update_count += 1
             
             if self.price_update_count % GameConfig.CANDLE_INTERVAL == 0:
-                self.price_engine.close_candle()
+                self.price_engine.close_all_candles()
             
             current_time = datetime.now()
             if (current_time - self.last_news_time).total_seconds() >= GameConfig.NEWS_INTERVAL:
@@ -204,37 +281,47 @@ class StockTradingGame:
             self._update_display()
             
         except Exception as e:
+            import traceback
+            traceback.print_exc()
             print(f"Game loop error: {e}")
         
-        self.root.after(500, self._game_loop)
+        self.root.after(GameConfig.PRICE_UPDATE_INTERVAL, self._game_loop)
     
     def _generate_news_event(self):
-        news = self.news_system.generate_news()
+        news, target_type, target = self.news_system.generate_news()
         is_positive = news.news_type == NewsType.POSITIVE
         
-        self.price_engine.apply_news_impact(is_positive)
+        if target_type == "stock" and target:
+            self.price_engine.apply_news_to_stock(target, is_positive)
+        elif target_type == "sector" and target:
+            self.price_engine.apply_news_to_sector(target, is_positive)
+        else:
+            self.price_engine.apply_news_to_all(is_positive)
         
         type_str = "利好" if is_positive else "利空"
         self._add_log(f"【新闻】{type_str}: {news.title}")
         
         self.status_label.config(text=f"新闻事件: {news.title}", fg="green" if is_positive else "red")
-        self.root.after(5000, lambda: self.status_label.config(text="游戏进行中...", fg="black"))
+        self.root.after(5000, lambda: self.status_label.config(text="游戏进行中... 价格每2秒更新一次", fg="black"))
     
     def _check_liquidation(self):
         if self.is_game_over:
             return
         
-        equity = self.account.equity(self.price_engine.current_price)
+        current_prices = self.price_engine.get_all_prices()
+        equity = self.account.total_equity(current_prices)
         liquidation_line = GameConfig.INITIAL_CAPITAL * GameConfig.LIQUIDATION_LINE
         
         if equity <= liquidation_line:
             self.is_game_over = True
             
-            trades = self.trading_system.force_liquidation(self.price_engine.current_price)
+            trades = self.trading_system.force_liquidation_all(current_prices)
             for trade in trades:
-                self._add_log(f"【强制平仓】价格: {trade.price:.2f} 数量: {trade.quantity}")
+                stock_info = STOCKS.get(trade.stock_code, {})
+                stock_name = stock_info.get("name", trade.stock_code)
+                self._add_log(f"【强制平仓】{stock_name}({trade.stock_code}) 价格: {trade.price:.2f} 数量: {trade.quantity}")
             
-            final_equity = self.account.equity(self.price_engine.current_price)
+            final_equity = self.account.total_equity(current_prices)
             
             messagebox.showinfo(
                 "游戏结束",
@@ -249,27 +336,49 @@ class StockTradingGame:
             self.status_label.config(text="游戏结束 - 已触发强制平仓", fg="red")
     
     def _update_display(self):
-        current_price = self.price_engine.current_price
-        change, change_percent = self.price_engine.get_price_change()
+        current_prices = self.price_engine.get_all_prices()
         
-        self.current_price_label.config(text=f"当前价格: {current_price:.2f}")
+        self.stock_list_panel.update_stocks(current_prices, self.price_engine.engines)
         
-        if change >= 0:
-            self.price_change_label.config(
-                text=f"涨跌: +{change:.2f} (+{change_percent:.2f}%)",
-                fg="#00cc00"
-            )
-        else:
-            self.price_change_label.config(
-                text=f"涨跌: {change:.2f} ({change_percent:.2f}%)",
-                fg="#ff0000"
-            )
+        if self.selected_stock_code:
+            current_price = self.price_engine.get_current_price(self.selected_stock_code)
+            engine = self.price_engine.get_engine(self.selected_stock_code)
+            
+            if engine:
+                change, change_percent = engine.get_total_change()
+            else:
+                change = 0
+                change_percent = 0
+            
+            stock_info = STOCKS.get(self.selected_stock_code, {})
+            stock_name = stock_info.get("name", self.selected_stock_code)
+            
+            self.current_price_label.config(text=f"{stock_name}: {current_price:.2f}")
+            
+            if change >= 0:
+                self.price_change_label.config(
+                    text=f"+{change:.2f} (+{change_percent:.2f}%)",
+                    fg="#00cc00"
+                )
+            else:
+                self.price_change_label.config(
+                    text=f"{change:.2f} ({change_percent:.2f}%)",
+                    fg="#ff0000"
+                )
+            
+            self.trading_panel.update_stock(self.selected_stock_code, stock_name, current_price)
+            self._update_chart()
+        
+        total_profit = self.account.total_floating_profit(current_prices)
+        color = "#00cc00" if total_profit >= 0 else "#ff0000"
+        sign = "+" if total_profit >= 0 else ""
+        self.total_profit_label.config(text=f"总盈亏: {sign}{total_profit:.2f} 元", fg=color)
         
         self.time_label.config(text=datetime.now().strftime("%Y-%m-%d %H:%M:%S"))
         
-        self.kline_chart.update_chart(self.price_engine.candles, current_price)
-        self.account_panel.update_display(self.account, current_price)
-        self.news_panel.update_news(self.news_system.get_recent_news(10))
+        self.account_panel.update_display(self.account, current_prices)
+        self.position_panel.update_positions(self.account, current_prices)
+        self.news_panel.update_news(self.news_system.get_recent_news(15))
     
     def _restart_game(self):
         self.is_game_over = False
@@ -277,43 +386,66 @@ class StockTradingGame:
         self.last_news_time = datetime.now()
         
         self.account = Account(cash=GameConfig.INITIAL_CAPITAL)
-        self.price_engine = PriceEngine()
+        self.price_engine = PriceEngineManager()
         self.trading_system = TradingSystem(self.account)
         self.news_system = NewsSystem()
+        
+        all_codes = self.price_engine.get_all_codes()
+        if all_codes:
+            self.selected_stock_code = all_codes[0]
         
         self.log_text.config(state=tk.NORMAL)
         self.log_text.delete(1.0, tk.END)
         self.log_text.config(state=tk.DISABLED)
         
-        self.status_label.config(text="游戏进行中...", fg="black")
+        self.status_label.config(text="游戏进行中... 价格每2秒更新一次", fg="black")
         self._add_log("【系统】游戏已重新开始！")
         
         self._update_display()
     
     def _show_help(self):
         help_text = """
-游戏说明：
+游戏说明（多股票版）
 
 【基本规则】
-• 初始资金: 100,000 元
-• 清算线: 30% (即净资产低于30,000元时强制平仓)
+• 初始资金: 200,000 元
+• 清算线: 30% (即净资产低于60,000元时强制平仓)
 • 交易费用: 0.1%
+• 价格更新: 每2秒一次
+
+【股票列表】
+本游戏包含6只股票：
+• AAPL - 苹果科技 (科技)
+• GOOGL - 谷歌股份 (科技)
+• MSFT - 微软集团 (科技)
+• TSLA - 特斯拉汽车 (新能源)
+• BABA - 阿里巴巴 (电商)
+• JPM - 摩根大通 (金融)
+
+每只股票有不同的波动率，TSLA波动最大，JPM最稳定。
 
 【交易操作】
 • 市价买入: 以当前价格买入股票
 • 市价卖出: 卖出持有的股票
-• 做空: 借入股票卖出，待价格下跌后买回平仓
+• 做空: 借入股票卖出，待价格下跌后平仓获利
 • 平仓: 买回做空时借入的股票
 
-【价格机制】
-• 价格每0.5秒随机波动
-• 每5秒生成一根K线
-• 每30秒随机发布利好/利空新闻
-• 新闻会导致价格剧烈波动
+【新闻事件】
+• 每60秒随机发布新闻
+• 新闻类型：个股新闻、板块新闻、大盘新闻
+• 利好消息推动价格上涨
+• 利空消息导致价格下跌
+
+【如何操作】
+1. 在左侧股票列表点击选择要交易的股票
+2. 查看折线图了解价格走势
+3. 在右侧交易面板设置交易数量
+4. 点击相应按钮执行交易
 
 【风险提示】
+• 不同股票波动率不同，请谨慎选择
+• 可以同时持有多只股票
 • 做空风险较大，价格上涨会导致亏损
-• 请合理控制仓位，避免触发强制平仓
         """
         messagebox.showinfo("游戏说明", help_text)
     
